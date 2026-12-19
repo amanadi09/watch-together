@@ -32,6 +32,8 @@ type Quality = "auto" | "240" | "180" | "96" | "audio";
 type VideoQuality = Exclude<Quality, "auto">;
 type IceConfig = { iceServers: RTCIceServer[] };
 
+const serverUrl = import.meta.env.VITE_SERVER_URL?.replace(/\/+$/, "") || undefined;
+
 const qualityOptions: Record<VideoQuality, { width: number; height: number; bitrate: number }> = {
   "240": { width: 426, height: 240, bitrate: 120_000 },
   "180": { width: 320, height: 180, bitrate: 100_000 },
@@ -67,6 +69,7 @@ async function hashFile(file: File): Promise<string> {
 export default function App() {
   const [socket, setSocket] = useState<Socket<ServerEvents, ClientEvents> | null>(null);
   const [connected, setConnected] = useState(false);
+  const [connectError, setConnectError] = useState(false);
   const [roomId, setRoomId] = useState("");
   const [roomInput, setRoomInput] = useState(new URLSearchParams(location.search).get("room") ?? "");
   const [peerOnline, setPeerOnline] = useState(false);
@@ -140,7 +143,7 @@ export default function App() {
   }, [updateRoom]);
 
   useEffect(() => {
-    const activeSocket: Socket<ServerEvents, ClientEvents> = io({
+    const activeSocket: Socket<ServerEvents, ClientEvents> = io(serverUrl, {
       reconnectionAttempts: 8,
       reconnectionDelay: 1000,
       reconnectionDelayMax: 6000,
@@ -150,6 +153,8 @@ export default function App() {
     setSocket(activeSocket);
     activeSocket.on("connect", () => {
       setConnected(true);
+      setConnectError(false);
+      setError("");
       reconnectAttempts.current = 0;
       const savedRoom =
         roomRef.current ||
@@ -162,7 +167,10 @@ export default function App() {
       setPeerOnline(false);
       setCallStatus("Signalling disconnected; reconnecting…");
     });
-    activeSocket.on("connect_error", () => setCallStatus("Unable to reach signalling server"));
+    activeSocket.on("connect_error", () => {
+      setCallStatus("Unable to reach signalling server");
+      setConnectError(true);
+    });
     activeSocket.on("room:peer-status", (online) => setPeerOnline(online));
     activeSocket.on("room:error", setError);
     activeSocket.on("peer:ready", () => {
@@ -239,7 +247,7 @@ export default function App() {
     if (peerCreationRef.current) return peerCreationRef.current;
     const creation = (async (): Promise<RTCPeerConnection | null> => {
       try {
-        const response = await fetch("/api/config");
+        const response = await fetch(`${serverUrl ?? ""}/api/config`);
         if (!response.ok) throw new Error("Unable to load WebRTC server configuration");
         const config = (await response.json()) as IceConfig;
         const pc = new RTCPeerConnection({ iceServers: config.iceServers, bundlePolicy: "max-bundle" });
@@ -592,7 +600,7 @@ export default function App() {
           <p>Private two-person movie night</p>
         </div>
         <span className={`server-status ${connected ? "online" : ""}`}>
-          <i /> {connected ? "Signalling online" : "Connecting…"}
+          <i /> {connected ? "Signalling online" : connectError ? "Signalling unavailable" : "Connecting…"}
         </span>
       </header>
 
@@ -607,6 +615,13 @@ export default function App() {
             <button disabled={!connected || !roomInput.trim()}>Join room</button>
           </form>
           <p className="privacy-note">No accounts. Exactly two people per room. Choose your movie locally.</p>
+          {!connected && connectError && (
+            <p className="error">
+              Signalling backend unavailable. If this frontend is on Vercel, deploy the Node backend separately and set
+              <code> VITE_SERVER_URL</code>.
+              <button className="small-button" onClick={() => socketRef.current?.connect()}>Retry</button>
+            </p>
+          )}
           {error && <p className="error">{error}</p>}
         </section>
       ) : (

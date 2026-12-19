@@ -69,6 +69,22 @@ const io = new Server<ClientToServerEvents, ServerToClientEvents>(httpServer, {
   pingTimeout: 20_000,
 });
 
+app.use("/api", (request, response, next) => {
+  const origin = request.get("origin");
+  if (!clientOrigin) {
+    response.setHeader("Access-Control-Allow-Origin", "*");
+  } else if (origin === clientOrigin) {
+    response.setHeader("Access-Control-Allow-Origin", clientOrigin);
+    response.setHeader("Vary", "Origin");
+  }
+  if (request.method === "OPTIONS") {
+    response.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+    response.sendStatus(204);
+    return;
+  }
+  next();
+});
+
 app.get("/api/config", (_request, response) => {
   const urls = (process.env.TURN_URLS ?? "")
     .split(",")

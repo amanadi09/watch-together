@@ -30,6 +30,7 @@ Copy `.env.example` to `.env` for local server configuration. The server loads t
 | `TURN_USERNAME` | TURN username from your provider |
 | `TURN_PASSWORD` | TURN credential from your provider |
 | `CLIENT_ORIGIN` | Optional exact browser origin for Socket.IO CORS, e.g. `https://watch.example.net` |
+| `VITE_SERVER_URL` | Frontend build-time URL of a separately hosted backend, e.g. `https://watch-api.onrender.com`; leave blank for same-origin deployment |
 
 The public Google STUN server is used by default. TURN is required for some restrictive carrier, corporate, and symmetric-NAT networks. Obtain a TURN service (or run coturn), configure UDP/TCP and preferably TLS TURN reachability, then set the three `TURN_*` variables. A production TURN service should provide short-lived credentials or enforce bandwidth/usage limits; credentials sent to a browser are not secret from that browser's user.
 
@@ -57,6 +58,16 @@ docker run --rm -p 3001:3001 \
 ```
 
 The project does not create hosting accounts or provision a public hostname; the HTTPS URL is assigned by the selected deployment provider.
+
+### Use Vercel for the frontend
+
+Vercel can host the Vite frontend, but this app also needs a persistent Node.js + Socket.IO server. Vercel's static frontend deployment does not run this Express/WebSocket server. Deploy the backend separately (for example, as the Docker web service above on Render), then configure:
+
+1. On the backend host, set `NODE_ENV=production` and `CLIENT_ORIGIN=https://<your-vercel-domain>` (no trailing slash). Add TURN variables there if you use TURN.
+2. In Vercel project settings, add `VITE_SERVER_URL=https://<your-backend-host>` (no trailing slash) as a build environment variable, then redeploy the frontend.
+3. Use the Vercel HTTPS URL to create and share rooms. Check that the backend's `/health` endpoint responds with `{"ok":true}` and that its `/api/config` endpoint is reachable from the browser.
+
+The backend URL must be publicly reachable over HTTPS and support WebSocket upgrades for Socket.IO. Keep `CLIENT_ORIGIN` equal to the exact production Vercel origin; Vercel preview URLs have different origins.
 
 ### Quick public test with a temporary HTTPS tunnel
 
