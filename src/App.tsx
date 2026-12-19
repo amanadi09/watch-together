@@ -9,7 +9,6 @@ type PlaybackEvent = {
   movie?: { name: string; size: number; hash: string };
 };
 type SignalMessage = { description?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit };
-type ChatMessage = { text: string; sentAt: number; own?: boolean };
 type ServerEvents = {
   "room:peer-status": (online: boolean) => void;
   "room:playback-state": (event: PlaybackEvent) => void;
@@ -17,7 +16,6 @@ type ServerEvents = {
   "peer:ready": () => void;
   signal: (payload: SignalMessage) => void;
   "playback:event": (event: PlaybackEvent) => void;
-  chat: (message: { text: string; sentAt: number }) => void;
 };
 type ClientEvents = {
   "room:create": (identity: string, callback: (result: RoomResult) => void) => void;
@@ -25,7 +23,6 @@ type ClientEvents = {
   "room:leave": (roomId: string) => void;
   signal: (roomId: string, payload: SignalMessage) => void;
   "playback:event": (roomId: string, event: PlaybackEvent) => void;
-  chat: (roomId: string, text: string) => void;
 };
 type RoomResult = { ok: true; roomId: string; slot: number } | { ok: false; error: string };
 type Quality = "auto" | "240" | "180" | "96" | "audio";
@@ -87,8 +84,6 @@ export default function App() {
   const [localHash, setLocalHash] = useState("");
   const [hashing, setHashing] = useState(false);
   const [remoteMovie, setRemoteMovie] = useState<PlaybackEvent["movie"]>();
-  const [chatText, setChatText] = useState("");
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [qualityNote, setQualityNote] = useState("Auto quality starts at 180p");
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -138,15 +133,14 @@ export default function App() {
         return;
       }
       updateRoom(result.roomId, result.slot);
-      setMessages([]);
     });
   }, [updateRoom]);
 
   useEffect(() => {
     const activeSocket: Socket<ServerEvents, ClientEvents> = io(serverUrl, {
-      reconnectionAttempts: 8,
-      reconnectionDelay: 1000,
-      reconnectionDelayMax: 6000,
+      reconnectionAttempts: 12,
+      reconnectionDelay: 500,
+      reconnectionDelayMax: 3000,
       timeout: 10_000,
     });
     socketRef.current = activeSocket;
@@ -229,9 +223,6 @@ export default function App() {
       }
       applyRemotePlayback(event);
     });
-    activeSocket.on("chat", (message) =>
-      setMessages((old) => [...old.slice(-99), { ...message, own: false }]),
-    );
     return () => {
       activeSocket.disconnect();
       peerRef.current?.close();
@@ -260,12 +251,18 @@ export default function App() {
         pc.ontrack = (event) => {
           const stream = event.streams[0] ?? new MediaStream([event.track]);
           setRemoteStream(stream);
-          if (remoteVideo.current) remoteVideo.current.srcObject = stream;
+          setCallStatus("Call connected");
+          if (remoteVideo.current) {
+            remoteVideo.current.srcObject = stream;
+            void remoteVideo.current.play().catch(() => {
+              setCallStatus("Tap your partner's video to enable playback");
+            });
+          }
         };
         pc.onconnectionstatechange = () => {
           setCallStatus(
             pc.connectionState === "connected"
-              ? localStreamRef.current ? "Call connected" : "Peer connected; enable your camera and mic"
+              ? localStreamRef.current ? "Connected; waiting for partner media" : "Partner connected; enable your camera & mic"
               : `Call ${pc.connectionState}`,
           );
           if (pc.connectionState === "failed" && reconnectAttempts.current < 3) {
@@ -276,7 +273,18 @@ export default function App() {
           }
         };
         pc.oniceconnectionstatechange = () => {
-          if (pc.iceConnectionState === "disconnected") setCallStatus("Call interrupted; trying to reconnect…");
+          if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
+            reconnectAttempts.current = 0;
+          }
+          if (pc.iceConnectionState === "disconnected") {
+            setCallStatus("Call interrupted; trying to reconnect…");
+            window.setTimeout(() => {
+              if (pc.iceConnectionState === "disconnected" && reconnectAttempts.current < 3) {
+                reconnectAttempts.current += 1;
+                pc.restartIce();
+              }
+            }, 4000);
+          }
         };
         pc.onnegotiationneeded = async () => {
           try {
@@ -444,6 +452,8 @@ export default function App() {
     localStreamRef.current = null;
     setLocalStream(null);
     setRemoteStream(null);
+    if (localCameraVideo.current) localCameraVideo.current.srcObject = null;
+    if (remoteVideo.current) remoteVideo.current.srcObject = null;
     setCallActive(false);
     setCallStatus("Not connected");
     reconnectAttempts.current = 0;
@@ -566,15 +576,6 @@ export default function App() {
     }
   };
 
-  const sendChat = (event: React.FormEvent) => {
-    event.preventDefault();
-    const text = chatText.trim();
-    if (!text || !roomId) return;
-    socket?.emit("chat", roomId, text);
-    setMessages((old) => [...old.slice(-99), { text, sentAt: Date.now(), own: true }]);
-    setChatText("");
-  };
-
   const setCameraEnabled = (enabled: boolean) => {
     cameraOnRef.current = enabled;
     setCameraOn(enabled);
@@ -630,61 +631,18 @@ export default function App() {
             <div className="room-info">
               <span className="eyebrow">PRIVATE ROOM</span>
               <strong>{roomId}</strong>
-              <span className={peerOnline ? "peer-online" : "peer-waiting"}>{peerOnline ? "Partner connected" : "Waiting for partner"}</span>
+              <span className={peerOnline && connected ? "peer-online" : "peer-waiting"}>
+                {!connected ? "Reconnecting…" : peerOnline ? "Partner connected" : "Waiting for partner"}
+              </span>
             </div>
             <div className="room-actions">
+              {!connected && <button onClick={() => socketRef.current?.connect()}>Retry connection</button>}
               <button onClick={() => void navigator.clipboard?.writeText(`${location.origin}/?room=${roomId}`).then(() => setQualityNote("Invite link copied"))}>Copy invite link</button>
               <button className="quiet" onClick={leaveRoom}>Leave room</button>
             </div>
           </section>
           <section className="main-grid">
-            <div className="left-column">
-              <section className="video-grid">
-                <div className="video-tile">
-                  <video ref={remoteVideo} autoPlay playsInline />
-                  {!remoteStream && <div className="video-empty">{peerOnline ? "Waiting for partner camera…" : "Partner video appears here"}</div>}
-                  <span className="video-label">Partner</span>
-                </div>
-                <div className="video-tile local-tile">
-                  <video ref={localCameraVideo} autoPlay muted playsInline />
-                  {!localStream && <div className="video-empty">Your camera preview</div>}
-                  <span className="video-label">You</span>
-                </div>
-              </section>
-              <div className="call-toolbar card">
-                <div className="call-status"><i className={callStatus === "Call connected" ? "good" : ""} />{callStatus}</div>
-                <div className="call-buttons">
-                  {!callActive ? (
-                    <button className="primary" onClick={startCall}>Enable camera &amp; mic</button>
-                  ) : (
-                    <>
-                      <button onClick={() => {
-                        const next = !micOn;
-                        setMicOn(next);
-                        localStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = next; });
-                      }}>{micOn ? "Mute mic" : "Unmute mic"}</button>
-                      <button onClick={() => setCameraEnabled(!cameraOn)}>{cameraOn ? "Camera off" : "Camera on"}</button>
-                      <button className="danger" onClick={leaveCall}>End call</button>
-                    </>
-                  )}
-                  <label className="quality-control">Video
-                    <select value={quality} onChange={(event) => {
-                      const next = event.target.value as Quality;
-                      setQuality(next);
-                      setAutoEnabled(next === "auto");
-                      if (next !== "auto") autoQualityRef.current = next;
-                    }}>
-                      <option value="auto">Auto low-bandwidth</option>
-                      <option value="240">240p</option>
-                      <option value="180">180p</option>
-                      <option value="96">96p</option>
-                      <option value="audio">Audio only</option>
-                    </select>
-                  </label>
-                </div>
-                <small>{qualityNote} · voice is prioritized</small>
-              </div>
-
+            <div className="movie-column">
               <section className="movie-card card">
                 <div className="section-heading">
                   <div><h2>Local movie</h2><p>Each person opens their own copy. No movie file is uploaded or sent.</p></div>
@@ -746,20 +704,73 @@ export default function App() {
               </section>
             </div>
 
-            <aside className="chat-card card">
-              <div className="chat-heading"><h2>Room chat</h2><span>{peerOnline ? "Connected" : "Waiting"}</span></div>
-              <div className="messages">
-                {messages.length === 0 && <p className="chat-empty">Say hello while the movie loads.</p>}
-                {messages.map((message, index) => (
-                  <div key={`${message.sentAt}-${index}`} className={`message ${message.own ? "own" : ""}`}>
-                    <span>{message.own ? "You" : "Partner"}</span><p>{message.text}</p>
-                  </div>
-                ))}
+            <aside className="call-sidebar">
+              <section className="video-grid">
+                <div className="video-tile">
+                  <video
+                    ref={remoteVideo}
+                    autoPlay
+                    playsInline
+                    onClick={() => void remoteVideo.current?.play().catch(() => setError("Tap the partner video again to enable audio."))}
+                  />
+                  {(!remoteStream || !remoteStream.getVideoTracks().some((track) => track.enabled && track.readyState === "live")) && (
+                    <div className="video-empty">
+                      {!peerOnline
+                        ? "Partner video appears here"
+                        : remoteStream
+                          ? "Partner camera is off"
+                          : "Partner joined — ask them to tap Enable camera & mic"}
+                    </div>
+                  )}
+                  <span className="video-label">Partner</span>
+                </div>
+                <div className="video-tile local-tile">
+                  <video ref={localCameraVideo} autoPlay muted playsInline />
+                  {(!localStream || !cameraOn) && <div className="video-empty">{localStream ? "Your camera is off" : "Your camera preview"}</div>}
+                  <span className="video-label">You</span>
+                </div>
+              </section>
+              <div className="call-toolbar card">
+                <div className="call-status">
+                  <i className={callStatus === "Call connected" ? "good" : ""} />
+                  <span>{callStatus}</span>
+                </div>
+                {!callActive && (
+                  <p className="call-instructions">
+                    To see and hear each other, both people must enable their camera and mic.
+                  </p>
+                )}
+                <div className="call-buttons">
+                  {!callActive ? (
+                    <button className="primary" onClick={startCall}>Enable camera &amp; mic</button>
+                  ) : (
+                    <>
+                      <button onClick={() => {
+                        const next = !micOn;
+                        setMicOn(next);
+                        localStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = next; });
+                      }}>{micOn ? "Mute mic" : "Unmute mic"}</button>
+                      <button onClick={() => setCameraEnabled(!cameraOn)}>{cameraOn ? "Camera off" : "Camera on"}</button>
+                      <button className="danger" onClick={leaveCall}>End call</button>
+                    </>
+                  )}
+                  <label className="quality-control">Video
+                    <select value={quality} onChange={(event) => {
+                      const next = event.target.value as Quality;
+                      setQuality(next);
+                      setAutoEnabled(next === "auto");
+                      if (next !== "auto") autoQualityRef.current = next;
+                    }}>
+                      <option value="auto">Auto low-bandwidth</option>
+                      <option value="240">240p</option>
+                      <option value="180">180p</option>
+                      <option value="96">96p</option>
+                      <option value="audio">Audio only</option>
+                    </select>
+                  </label>
+                </div>
+                <small>{qualityNote} · voice is prioritized</small>
               </div>
-              <form className="chat-form" onSubmit={sendChat}>
-                <input value={chatText} onChange={(event) => setChatText(event.target.value)} placeholder="Message…" maxLength={1000} aria-label="Chat message" />
-                <button disabled={!chatText.trim() || !peerOnline}>Send</button>
-              </form>
             </aside>
           </section>
           {error && <div className="toast error">{error}<button onClick={() => setError("")}>Dismiss</button></div>}

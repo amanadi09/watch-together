@@ -34,7 +34,6 @@ type ClientToServerEvents = {
   "room:leave": (roomId: string) => void;
   signal: (roomId: string, payload: { description?: SignalDescription; candidate?: SignalCandidate }) => void;
   "playback:event": (roomId: string, event: PlaybackMessage) => void;
-  chat: (roomId: string, text: string) => void;
 };
 
 type ServerToClientEvents = {
@@ -44,12 +43,11 @@ type ServerToClientEvents = {
   "peer:ready": () => void;
   signal: (payload: { description?: SignalDescription; candidate?: SignalCandidate }) => void;
   "playback:event": (event: PlaybackMessage) => void;
-  chat: (message: { text: string; sentAt: number }) => void;
 };
 
 type RoomResult = { ok: true; roomId: string; slot: number } | { ok: false; error: string };
 const rooms = new Map<string, Room>();
-const disconnectGraceMs = 60_000;
+const disconnectGraceMs = 3 * 60_000;
 const roomExpiryMs = 30 * 60_000;
 setInterval(() => {
   const now = Date.now();
@@ -215,15 +213,6 @@ io.on("connection", (socket) => {
     room!.playback = event;
     room!.lastActivity = Date.now();
     socket.to(roomId).emit("playback:event", event);
-  });
-
-  socket.on("chat", (roomId, text) => {
-    const room = rooms.get(roomId);
-    const identity = socket.data.identity;
-    const participant = identity ? room?.participants.get(identity) : undefined;
-    if (!participant || participant.socketId !== socket.id || typeof text !== "string") return;
-    const message = text.trim().slice(0, 1000);
-    if (message) socket.to(roomId).emit("chat", { text: message, sentAt: Date.now() });
   });
 
   socket.on("room:leave", (roomId) => {

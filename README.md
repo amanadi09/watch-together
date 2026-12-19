@@ -1,6 +1,6 @@
 # Watch Together
 
-A minimal two-person room for local movie playback and a low-bandwidth WebRTC call. The browser opens the selected movie with an object URL; the server has no upload route, and movie bytes are never sent through Socket.IO or WebRTC. Only playback timestamps/events, chat, WebRTC signalling, and the camera/microphone call use the network.
+A minimal two-person room for local movie playback and a low-bandwidth WebRTC call. The browser opens the selected movie with an object URL; the server has no upload route, and movie bytes are never sent through Socket.IO or WebRTC. Only playback timestamps/events, WebRTC signalling, and the camera/microphone call use the network.
 
 ## Requirements
 
@@ -82,11 +82,10 @@ The tunnel is suitable for a temporary test, not a permanent deployment. The Vit
 
 ## Use
 
-- **Room:** Create a private room and send the generated URL/ID. A room reserves two participant identities, allows reconnection for 60 seconds, and rejects a third participant.
+- **Room:** Create a private room and send the generated URL/ID. A room reserves two participant identities, allows reconnection for three minutes, and rejects a third participant.
 - **Call:** Each person presses **Enable camera & mic** and grants browser permissions. If camera access is unavailable but microphone access works, audio-only calling is attempted. Use the mic/camera buttons to mute or disable outgoing video.
 - **Low bandwidth:** Auto mode starts at 180p/8 FPS, monitors WebRTC RTT, packet loss, and available bitrate, and drops to 96p or audio-only on a weak link. After recovery it raises quality gradually. 240p, 180p, 96p, and audio-only can also be selected manually. Audio is capped near 24 Kbps; video is capped at up to 120 Kbps.
 - **Movie:** Choose an MP4/WebM or another browser-supported local video. Play, pause, and seek are relayed as small events; the app also sends a timestamp every three seconds. Small drift is corrected by temporary playback-rate adjustment and large drift by seeking. Select **Compare SHA-256** on both devices to compare their files; hashing is chunked locally and only the digest, filename, and size are shared.
-- **Chat:** Room text messages are relayed to the other connected participant.
 
 Movie playback is local and continues if the network disconnects. Playback synchronisation resumes when a participant reconnects.
 
